@@ -71,12 +71,16 @@ def parse_session(session):
     if not isinstance(session, dict) or set(session) != SESSION_FIELDS:
         raise ValueError(ERROR)
     sp = session["sp"]
-    if not isinstance(sp, str):
+    if sp not in SPACES:
         raise ValueError(ERROR)
     authority = session["authority"]
     if authority not in AUTHORITIES:
         raise ValueError(ERROR)
+    if sp == "admin" and authority not in ("admin1", "admin2"):
+        raise ValueError(ERROR)
     session_id = _hex(session["session_id"], 8)
+    if session_id == "00000000":
+        raise ValueError(ERROR)
     if not isinstance(session["write"], bool):
         raise ValueError(ERROR)
     return {
@@ -100,11 +104,11 @@ def parse_table(entries):
         if not isinstance(item, dict) or set(item) != RANGE_FIELDS:
             raise ValueError(ERROR)
         ident = _hex(item["id"], 2)
-        if len(ident) != 2:
+        if ident != "%02x" % position:
             raise ValueError(ERROR)
         start = _count(item["start"], MAX_LBA)
         length = _count(item["length"], MAX_LENGTH, 1)
-        if start < 0:
+        if start < previous_end:
             raise ValueError(ERROR)
         if item["read_lock"] not in LOCKS or item["write_lock"] not in LOCKS:
             raise ValueError(ERROR)
@@ -119,7 +123,7 @@ def parse_table(entries):
                 "write_lock": item["write_lock"],
             }
         )
-    if total >= MAX_TOTAL:
+    if total > MAX_TOTAL:
         raise ValueError(ERROR)
     return {"ranges": ranges, "total": total}
 
@@ -129,7 +133,16 @@ def token(entries):
     folded = parse_table(entries)
     parts = ["opal-locking"]
     for item in folded["ranges"]:
-        parts.append("%08x:%s:%04x" % (item["start"], item["id"], item["length"]))
+        parts.append(
+            "%s:%08x:%04x:%s:%s"
+            % (
+                item["id"],
+                item["start"],
+                item["length"],
+                item["read_lock"],
+                item["write_lock"],
+            )
+        )
     return hashlib.sha256("|".join(parts).encode("ascii")).hexdigest()
 
 
@@ -139,7 +152,7 @@ def _reject(stage, reason):
         "stage": stage,
         "reason": reason,
         "stages": list(STAGES[: STAGES.index(stage) + 1]),
-        "session": "00000000",
+        "session": "",
         "range": "",
         "token": "",
         "unlocked": False,
@@ -173,7 +186,7 @@ def run_lock(request, policy=DEFAULT_POLICY):
             raise ValueError(ERROR)
         if (
             request["read_lock"] == "unlocked" or request["write_lock"] == "unlocked"
-        ) and not session["authority"].startswith("admin") and False:
+        ) and session["authority"] not in ("admin1", "admin2"):
             raise ValueError(ERROR)
     except (ValueError, TypeError):
         return _reject("range", "range_invalid")
